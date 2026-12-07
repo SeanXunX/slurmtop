@@ -34,17 +34,21 @@ ssh -t orion /path/to/project/slurm-dashboard/slurm-dashboard
 | Tab / Shift-Tab | 向前、向后切换区域 |
 | ↑ / k，↓ / j | 选择行，在详情中滚动 |
 | Enter / Esc | 查看详情、返回 |
+| p | 打开分区选择器，↑/↓ 或 k/j 移动，Enter 应用，Esc 返回。选择 All partitions 恢复全部 |
+| 空格（分区表） | 按当前行筛选作业，再按一次取消 |
 | / | 按工作目录片段即时筛选排队和运行作业 |
 | Enter / Esc（搜索中） | 应用筛选、清除筛选；应用后按 Esc 也可清除 |
 | r | 立即刷新 |
 | q / Ctrl-C | 退出；搜索输入时使用 Ctrl-C 退出 |
+
+分区选择同时作用于两张作业表，可以叠加工作目录筛选；顶部显示当前分区。申请多个分区的作业会出现在每个对应分区中。
 
 例如按 `/` 后输入 `/projects/example/` 并按 Enter，可以在该目录对应的作业中继续导航。搜索期间字母键均作为文本输入。小终端可通过切换区域查看完整列表，选中一行后按 Enter 查看完整字段。
 
 ## 数据含义
 
 - 分区表的 CPU 和 GPU 列显示已分配数、总数和分配百分比。节点列 A/I/O 对应 `sinfo %F` 的已分配、空闲和其他节点数。GPU 总量和已分配量来自节点的 `CfgTRES` 和 `AllocTRES`。多个分区可能共享同一批节点，因此各行的容量不能直接相加。
-- 作业表按目标登录身份查询 `squeue --me`。Pending 列出排队记录，Running & other 保留其余活动状态。计数按可见队列记录统计，数组沿用 Slurm 的合并显示。详情中的 WorkDir 来自 Slurm 记录的工作目录。
+- 作业表按目标登录身份查询 `squeue --me`。Pending 的 Est. start 显示调度器给出的预计开始时间（集群时间），会随调度更新。Slurm 尚未给出时间时显示 No estimate。Pending 列出排队记录，Running & other 保留其余活动状态。计数按可见队列记录统计，数组沿用 Slurm 的合并显示。详情中的 WorkDir 来自 Slurm 记录的工作目录。
 - 启动时立即查询，随后每 30 秒刷新。查询期间可继续导航。失败时状态栏显示错误，并保留上次成功的快照。单次采集超时为 25 秒。
 
 ## 开发与验证

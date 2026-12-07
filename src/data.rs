@@ -18,6 +18,7 @@ pub struct Job {
     pub elapsed: String,
     pub limit: String,
     pub location: String,
+    pub estimated_start: Option<String>,
     pub directory: String,
 }
 #[derive(Default)]
@@ -100,7 +101,7 @@ pub fn parse(raw: &str) -> Result<Snapshot> {
     let jobs = jobs
         .lines()
         .map(|row| {
-            let fields: Vec<_> = row.splitn(8, '\x1f').collect();
+            let fields: Vec<_> = row.splitn(9, '\x1f').collect();
             let [
                 id,
                 name,
@@ -109,6 +110,7 @@ pub fn parse(raw: &str) -> Result<Snapshot> {
                 elapsed,
                 limit,
                 location,
+                start,
                 directory,
             ] = fields.as_slice()
             else {
@@ -122,6 +124,11 @@ pub fn parse(raw: &str) -> Result<Snapshot> {
                 elapsed: elapsed.to_string(),
                 limit: limit.to_string(),
                 location: location.to_string(),
+                estimated_start: match start.trim() {
+                    "" | "N/A" | "Unknown" | "NONE" => None,
+                    time if *state == "PENDING" => Some(time.to_owned()),
+                    _ => None,
+                },
                 directory: directory.to_string(),
             })
         })

@@ -4,6 +4,9 @@ use ratatui::{prelude::*, widgets::*};
 use std::time::Instant;
 
 const NAMES: [&str; 3] = ["Partitions", "Pending", "Running & other"];
+// Xterm palette: cornflower, amber and jade.
+const ACCENTS: [Color; 3] = [Color::Indexed(111), Color::Indexed(222), Color::Indexed(79)];
+const BORDERS: [Color; 3] = [Color::Indexed(67), Color::Indexed(137), Color::Indexed(36)];
 #[derive(Default)]
 pub struct App {
     pub data: Snapshot,
@@ -15,6 +18,8 @@ pub struct App {
     selected: [usize; 3],
     filter: String,
     editing: bool,
+    partition: Option<String>,
+    picker: Option<usize>,
     detail: Option<String>,
     scroll: u16,
 }
@@ -32,7 +37,12 @@ fn ratio((used, total): (u64, u64)) -> String {
 impl App {
     fn jobs(&self, pane: usize) -> impl Iterator<Item = &Job> {
         self.data.jobs.iter().filter(move |j| {
-            (j.state == "PENDING") == (pane == 1) && j.directory.contains(&self.filter)
+            (j.state == "PENDING") == (pane == 1)
+                && j.directory.contains(&self.filter)
+                && self
+                    .partition
+                    .as_ref()
+                    .is_none_or(|name| j.partition.split(',').any(|p| p.trim() == name))
         })
     }
     fn count(&self, pane: usize) -> usize {
@@ -52,7 +62,22 @@ impl App {
     pub fn update(&mut self, data: Snapshot) {
         let keys: [Option<String>; 3] =
             std::array::from_fn(|p| self.key_at(p, self.selected[p]).map(str::to_owned));
+        let cursor = self
+            .picker
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| self.data.partitions.get(i))
+            .map(|p| p.name.clone());
         self.data = data;
+        if self
+            .partition
+            .as_ref()
+            .is_some_and(|name| !self.data.partitions.iter().any(|p| p.name == *name))
+        {
+            self.partition = None;
+        }
+        if self.picker.is_some() {
+            self.picker = Some(self.partition_index(cursor.as_deref()));
+        }
         for (p, key) in keys.iter().enumerate() {
             let count = self.count(p);
             self.selected[p] = key
@@ -69,6 +94,17 @@ impl App {
         self.last = Some(Instant::now());
         self.error = None;
     }
+    fn partition_index(&self, name: Option<&str>) -> usize {
+        self.data
+            .partitions
+            .iter()
+            .position(|p| Some(p.name.as_str()) == name)
+            .map_or(0, |i| i + 1)
+    }
+    fn select_partition(&mut self, partition: Option<String>) {
+        self.partition = partition;
+        self.selected[1..].fill(0);
+    }
     fn details(&self) -> Option<String> {
         let i = self.selected[self.focus];
         if self.focus == 0 {
@@ -83,8 +119,16 @@ impl App {
             ))
         } else {
             let j = self.jobs(self.focus).nth(i)?;
+            let estimate = if self.focus == 1 {
+                format!(
+                    "\nEstimated start (cluster time)   {}",
+                    j.estimated_start.as_deref().unwrap_or("No estimate")
+                )
+            } else {
+                String::new()
+            };
             Some(format!(
-                "Job         {}\nName        {}\nPartition   {}\nState       {}\nElapsed     {}\nTime limit  {}\nNodes / reason   {}\nWorkDir     {}",
+                "Job         {}\nName        {}\nPartition   {}\nState       {}\nElapsed     {}\nTime limit  {}{estimate}\nNodes / reason   {}\nWorkDir     {}",
                 j.id, j.name, j.partition, j.state, j.elapsed, j.limit, j.location, j.directory
             ))
         }
@@ -110,6 +154,23 @@ impl App {
         if key == Char('q') {
             return Action::Quit;
         }
+        if let Some(index) = self.picker {
+            match key {
+                Up | Char('k') => self.picker = Some(index.saturating_sub(1)),
+                Down | Char('j') => self.picker = Some((index + 1).min(self.data.partitions.len())),
+                Enter => {
+                    let name = index
+                        .checked_sub(1)
+                        .and_then(|i| self.data.partitions.get(i))
+                        .map(|p| p.name.clone());
+                    self.select_partition(name);
+                    self.picker = None;
+                }
+                Esc | Char('p') => self.picker = None,
+                _ => {}
+            }
+            return Action::None;
+        }
         if let Some(detail) = &self.detail {
             match key {
                 Esc | Enter => self.detail = None,
@@ -134,6 +195,13 @@ impl App {
                 self.selected[self.focus] =
                     (self.selected[self.focus] + 1).min(self.count(self.focus).saturating_sub(1))
             }
+            Char('p') => self.picker = Some(self.partition_index(self.partition.as_deref())),
+            Char(' ') if self.focus == 0 => {
+                if let Some(p) = self.data.partitions.get(self.selected[0]) {
+                    let name = (self.partition.as_ref() != Some(&p.name)).then(|| p.name.clone());
+                    self.select_partition(name);
+                }
+            }
             Char('/') => self.editing = true,
             Esc => self.filter.clear(),
             Char('r') => return Action::Refresh,
@@ -148,15 +216,19 @@ impl App {
     fn pane(&self, f: &mut Frame, p: usize, area: Rect) {
         let active = self.focus == p;
         let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(if active { Color::Cyan } else { Color::DarkGray })
+            .border_type(if active {
+                BorderType::Thick
+            } else {
+                BorderType::Rounded
+            })
+            .border_style(if active { ACCENTS[p] } else { BORDERS[p] })
             .title(format!(" {} · {} ", NAMES[p], self.count(p)));
         let inner = block.inner(area);
         f.render_widget(block, area);
         if self.count(p) == 0 {
             let msg = if self.last.is_none() {
                 "Awaiting data"
-            } else if p != 0 && !self.filter.is_empty() {
+            } else if p != 0 && (!self.filter.is_empty() || self.partition.is_some()) {
                 "No matching jobs"
             } else {
                 "None"
@@ -165,7 +237,7 @@ impl App {
             return;
         }
         let wide = area.width >= 76;
-        let (header, widths, rows): (Vec<&str>, Vec<u16>, Vec<Row>) = if p == 0 {
+        let (header, widths, rows): (Vec<&str>, Vec<Constraint>, Vec<Row>) = if p == 0 {
             let mut head = vec!["Partition", "CPU alloc.", "GPU alloc."];
             let mut w = vec![26, 37, 37];
             if wide {
@@ -174,7 +246,7 @@ impl App {
             }
             (
                 head,
-                w,
+                w.into_iter().map(Constraint::Percentage).collect(),
                 self.data
                     .partitions
                     .iter()
@@ -187,12 +259,38 @@ impl App {
                     })
                     .collect(),
             )
-        } else {
-            let mut head = vec![
-                "Job",
-                "State",
-                if p == 1 { "Reason" } else { "Nodes / reason" },
+        } else if p == 1 {
+            let mut head = vec!["Job", "Est. start", "Reason"];
+            let mut widths = vec![
+                Constraint::Length(if wide { 14 } else { 9 }),
+                Constraint::Length(16),
+                Constraint::Fill(2),
             ];
+            if wide {
+                head.extend(["Name", "Partition", "Limit"]);
+                widths.extend([
+                    Constraint::Fill(2),
+                    Constraint::Fill(1),
+                    Constraint::Length(10),
+                ]);
+            }
+            let rows = self
+                .jobs(p)
+                .map(|j| {
+                    let mut cells = vec![
+                        j.id.as_str(),
+                        j.estimated_start.as_deref().unwrap_or("No estimate"),
+                        &j.location,
+                    ];
+                    if wide {
+                        cells.extend([j.name.as_str(), &j.partition, &j.limit]);
+                    }
+                    Row::new(cells)
+                })
+                .collect();
+            (head, widths, rows)
+        } else {
+            let mut head = vec!["Job", "State", "Nodes / reason"];
             let mut w = vec![25, 23, 52];
             if wide {
                 head.extend(["Name", "Partition", "Elapsed", "Limit"]);
@@ -200,7 +298,7 @@ impl App {
             }
             (
                 head,
-                w,
+                w.into_iter().map(Constraint::Percentage).collect(),
                 self.jobs(p)
                     .map(|j| {
                         let mut cells = vec![&j.id, &j.state, &j.location];
@@ -212,10 +310,10 @@ impl App {
                     .collect(),
             )
         };
-        let table = Table::new(rows, widths.into_iter().map(Constraint::Percentage))
-            .header(Row::new(header).style(Style::new().fg(Color::Cyan).bold()))
+        let table = Table::new(rows, widths)
+            .header(Row::new(header).style(Style::new().fg(ACCENTS[p]).bold()))
             .row_highlight_style(if active {
-                Style::new().reversed()
+                Style::new().fg(Color::Black).bg(ACCENTS[p]).bold()
             } else {
                 Style::new().bold()
             });
@@ -237,9 +335,14 @@ impl App {
         .areas(area);
         let id = &self.data.identity;
         f.render_widget(
-            Paragraph::new(format!(" Slurm Dashboard   {}   {}", self.source, id))
-                .bold()
-                .fg(Color::Cyan),
+            Paragraph::new(format!(
+                " Slurm Dashboard   [p] {}   {}   {}",
+                self.partition.as_deref().unwrap_or("All partitions"),
+                self.source,
+                id
+            ))
+            .bold()
+            .fg(Color::Cyan),
             head,
         );
         if let Some(d) = &self.detail {
@@ -265,6 +368,35 @@ impl App {
             for (p, r) in regions.iter().enumerate() {
                 self.pane(f, p, *r);
             }
+        }
+        if let Some(index) = self.picker {
+            let width = body.width.min(44);
+            let height = body
+                .height
+                .min((self.data.partitions.len() + 3).min(18) as u16);
+            let popup = Rect::new(
+                body.x + (body.width - width) / 2,
+                body.y + (body.height - height) / 2,
+                width,
+                height,
+            );
+            let options = std::iter::once("All partitions")
+                .chain(self.data.partitions.iter().map(|p| p.name.as_str()));
+            let list = List::new(options)
+                .block(
+                    Block::bordered()
+                        .border_type(BorderType::Rounded)
+                        .border_style(ACCENTS[0])
+                        .title(" Select partition "),
+                )
+                .highlight_symbol("› ")
+                .highlight_style(Style::new().fg(Color::Black).bg(ACCENTS[0]).bold());
+            f.render_widget(Clear, popup);
+            f.render_stateful_widget(
+                list,
+                popup,
+                &mut ListState::default().with_selected(Some(index)),
+            );
         }
         let age = self
             .last
@@ -308,12 +440,14 @@ impl App {
             .fg(Color::Yellow),
             filter,
         );
-        let hints = if self.editing {
+        let hints = if self.picker.is_some() {
+            " ↑↓/kj select   Enter apply   Esc cancel"
+        } else if self.editing {
             " Enter apply   Esc clear"
         } else if self.detail.is_some() {
             " ↑↓/jk scroll   Esc back   q quit"
         } else {
-            " ←→/hl pane   ↑↓/kj row   Enter details   / WorkDir   r refresh   q quit"
+            " p partition   / WorkDir   ←→/hl pane   ↑↓/kj row   Enter details   r refresh   q quit"
         };
         f.render_widget(Paragraph::new(hints).dim(), help);
     }
@@ -388,6 +522,44 @@ mod tests {
         app.key(Esc);
         app.key(Esc);
         assert_eq!(app.count(2), 2);
+    }
+    #[test]
+    fn partition_selection_combines_with_directory_and_survives_refresh() {
+        let mut app = app();
+        let mut data = sample();
+        data.jobs[0].partition = "short,long".into();
+        app.update(data);
+        app.key(Char('p'));
+        app.key(Char('j'));
+        assert!(screen(&mut app, 80, 24).contains("Select partition"));
+        app.key(Enter);
+        assert_eq!(app.partition.as_deref(), Some("short"));
+        assert_eq!((app.count(1), app.count(2)), (1, 1));
+        app.key(Char('/'));
+        app.key(Char('h'));
+        app.key(Enter);
+        assert_eq!((app.count(1), app.count(2)), (0, 1));
+        app.key(Esc);
+        app.update(sample());
+        assert_eq!(app.partition.as_deref(), Some("short"));
+        app.key(Char('p'));
+        app.key(Up);
+        app.key(Esc);
+        assert_eq!(app.partition.as_deref(), Some("short"));
+        app.key(Char(' '));
+        assert_eq!((app.count(1), app.count(2)), (1, 2));
+    }
+    #[test]
+    fn pending_estimate_visible_on_narrow_screen_and_in_details() {
+        let mut app = app();
+        app.key(Right);
+        assert!(screen(&mut app, 42, 12).contains("2026-12-08 09:36"));
+        let mut data = sample();
+        data.jobs[0].estimated_start = None;
+        app.update(data);
+        assert!(screen(&mut app, 80, 30).contains("No estimate"));
+        app.key(Enter);
+        assert!(screen(&mut app, 80, 24).contains("Estimated start (cluster time)   No estimate"));
     }
     #[test]
     fn stale_data_and_recovery() {
