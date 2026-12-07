@@ -1,0 +1,14 @@
+welcome
+@dashboard:identity
+user@login
+@dashboard:partitions
+short*|up|1/1/0/2|4/12/0/16
+long|up|1/0/0/1|4/4/0/8
+@dashboard:nodes
+NodeName=n1 Partitions=short,long CfgTRES=gres/gpu:h200=4,gres/gpu=4 AllocTRES=gres/gpu=2,gres/gpu:h200=2
+NodeName=n2 Partitions=short CfgTRES=gres/gpu:l40=2 AllocTRES=
+@dashboard:jobs
+1_[2-4]arraylongPENDING0:001:00(Priority)/work/a b
+2trainshortRUNNING1:0030:00n1/work/hjkl path
+3finishlongCOMPLETING2:0030:00n1/work/other
+@dashboard:end

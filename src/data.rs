@@ -132,3 +132,28 @@ pub fn parse(raw: &str) -> Result<Snapshot> {
         jobs,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const RAW: &str = include_str!("../tests/fixtures/snapshot.txt");
+    #[test]
+    fn shared_nodes_and_typed_gpu_counts() {
+        let data = parse(RAW).unwrap();
+        assert_eq!(data.partitions[0].gpu, (2, 6));
+        assert_eq!(data.partitions[1].gpu, (2, 4));
+        assert_eq!(data.partitions[0].cpu, (4, 16));
+        assert_eq!(data.jobs[0].id, "1_[2-4]");
+    }
+    #[test]
+    fn empty_queue_and_interrupted_snapshot() {
+        let prefix = RAW.split_once("@dashboard:jobs\n").unwrap().0;
+        assert!(
+            parse(&format!("{prefix}@dashboard:jobs\n@dashboard:end\n"))
+                .unwrap()
+                .jobs
+                .is_empty()
+        );
+        assert!(parse(prefix).is_err());
+    }
+}

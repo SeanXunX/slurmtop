@@ -318,3 +318,85 @@ impl App {
         f.render_widget(Paragraph::new(hints).dim(), help);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use KeyCode::*;
+    use ratatui::backend::TestBackend;
+    fn sample() -> Snapshot {
+        crate::data::parse(include_str!("../tests/fixtures/snapshot.txt")).unwrap()
+    }
+    fn app() -> App {
+        let mut app = App::default();
+        app.update(sample());
+        app
+    }
+    fn screen(app: &mut App, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(w as usize)
+            .map(|r| r.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    #[test]
+    fn equivalent_navigation_and_selection_memory() {
+        let mut a = app();
+        let mut b = app();
+        for (arrow, vim) in [
+            (Down, 'j'),
+            (Right, 'l'),
+            (Down, 'j'),
+            (Right, 'l'),
+            (Down, 'j'),
+            (Up, 'k'),
+            (Left, 'h'),
+            (Left, 'h'),
+        ] {
+            a.key(arrow);
+            b.key(Char(vim));
+            assert_eq!((a.focus, a.selected), (b.focus, b.selected));
+        }
+        assert_eq!(a.selected[0], 1);
+        a.key(Enter);
+        b.key(Enter);
+        a.key(Down);
+        b.key(Char('j'));
+        assert_eq!(a.scroll, b.scroll);
+        a.key(Up);
+        b.key(Char('k'));
+        assert_eq!(a.scroll, b.scroll);
+    }
+    #[test]
+    fn directory_search_and_narrow_layout() {
+        let mut app = app();
+        app.key(Char('/'));
+        for c in "hjkl path".chars() {
+            app.key(Char(c));
+        }
+        app.key(Enter);
+        assert_eq!((app.count(0), app.count(1), app.count(2)), (2, 0, 1));
+        app.key(Char('h'));
+        assert!(screen(&mut app, 44, 12).contains("RUNNING"));
+        app.key(Enter);
+        assert!(screen(&mut app, 44, 20).contains("/work/hjkl path"));
+        app.key(Esc);
+        app.key(Esc);
+        assert_eq!(app.count(2), 2);
+    }
+    #[test]
+    fn stale_data_and_recovery() {
+        let mut app = app();
+        app.error = Some("Disconnected".into());
+        let stale = screen(&mut app, 100, 34);
+        assert!(stale.contains("STALE") && stale.contains("array"));
+        app.update(sample());
+        let fresh = screen(&mut app, 100, 34);
+        assert!(fresh.contains("Connected") && fresh.contains("Priority"));
+    }
+}
