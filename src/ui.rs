@@ -336,7 +336,7 @@ impl App {
         let id = &self.data.identity;
         f.render_widget(
             Paragraph::new(format!(
-                " Slurm Dashboard   [p] {}   {}   {}",
+                " slurmtop   [p] {}   {}   {}",
                 self.partition.as_deref().unwrap_or("All partitions"),
                 self.source,
                 id

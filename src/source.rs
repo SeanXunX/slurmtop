@@ -74,7 +74,12 @@ impl Source {
                 thread::sleep(Duration::from_millis(50));
             };
             if self.automatic && status.code() == Some(78) && self.host.is_none() {
-                self.host = Some("orion".into());
+                self.host = Some(
+                    std::env::var("SLURMTOP_HOST")
+                        .ok()
+                        .filter(|h| !h.trim().is_empty())
+                        .unwrap_or_else(|| "orion".into()),
+                );
                 self.automatic = false;
                 continue;
             }

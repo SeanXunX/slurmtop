@@ -1,6 +1,11 @@
 [package]
-name = "slurm-dashboard"
-version = "0.2.0"
+name = "slurmtop"
+version = "0.2.1"
+description = "A terminal dashboard for Slurm partitions and job queues, locally or over SSH"
+license = "MIT"
+repository = "https://github.com/SeanXunX/slurmtop"
+readme = "README.md"
+default-run = "slurmtop"
 edition = "2024"
 
 [dependencies]
