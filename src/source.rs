@@ -1,7 +1,8 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
-    io::{Read, Seek, Write},
+    io::{ErrorKind, Read, Seek, Write},
     os::unix::process::CommandExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -9,22 +10,60 @@ use std::{
 };
 use tempfile::{TempDir, tempfile};
 
-pub struct Source {
-    pub host: Option<String>,
-    pub automatic: bool,
-    sockets: TempDir,
+const COLLECT: &str = include_str!("collect.sh");
+
+#[derive(Debug, PartialEq)]
+pub enum Source {
+    Auto,
+    Local,
+    Ssh(String),
+    Tunnel(String),
 }
+
 impl Source {
-    pub fn new(host: Option<String>, automatic: bool) -> Result<Self> {
-        Ok(Self {
-            host,
-            automatic,
-            sockets: tempfile::tempdir()?,
-        })
+    pub fn configured() -> Result<Self> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::home_dir().map(|home| home.join(".config")));
+        let Some(config) = config else {
+            return Ok(Self::Auto);
+        };
+        Self::from_config(&config.join("slurmtop/tb-host"))
     }
-    pub fn read(&mut self, stop: &AtomicBool) -> Result<crate::data::Snapshot> {
-        loop {
-            let mut cmd = if let Some(host) = &self.host {
+
+    fn from_config(path: &Path) -> Result<Self> {
+        let contents = match std::fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::Auto),
+            Err(e) => return Err(e).with_context(|| format!("Reading {}", path.display())),
+        };
+        let host = contents.trim();
+        ensure!(
+            !host.is_empty() && !host.contains(char::is_whitespace) && !host.starts_with('-'),
+            "Expected one Tunnel Bridge host in {}",
+            path.display()
+        );
+        Ok(Self::Tunnel(host.to_owned()))
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Auto => "auto".into(),
+            Self::Local => "local".into(),
+            Self::Ssh(host) => format!("ssh {host}"),
+            Self::Tunnel(host) => format!("tb {host}"),
+        }
+    }
+
+    fn command(&self, sockets: &TempDir) -> Command {
+        match self {
+            Self::Auto | Self::Local => {
+                let mut cmd = Command::new("bash");
+                cmd.arg("-ls").stdin(Stdio::piped());
+                cmd
+            }
+            Self::Ssh(host) => {
                 let mut cmd = Command::new("ssh");
                 cmd.args([
                     "-T",
@@ -34,31 +73,45 @@ impl Source {
                     "-oControlPersist=60",
                 ])
                 .arg("-S")
-                .arg(self.sockets.path().join("ssh"))
+                .arg(sockets.path().join("ssh"))
                 .arg("--")
                 .arg(host)
-                .arg("bash -ls");
+                .arg("bash -ls")
+                .stdin(Stdio::piped());
                 cmd
-            } else {
-                let mut cmd = Command::new("bash");
-                cmd.arg("-ls");
+            }
+            Self::Tunnel(host) => {
+                let mut cmd = Command::new("tb");
+                cmd.args(["--timeout", "45", "-N", "exec", host, COLLECT])
+                    .stdin(Stdio::null());
                 cmd
-            };
+            }
+        }
+    }
+
+    pub fn read(&mut self, stop: &AtomicBool, sockets: &TempDir) -> Result<crate::data::Snapshot> {
+        loop {
+            let mut cmd = self.command(sockets);
             let mut out = tempfile()?;
             let mut err = tempfile()?;
             let mut child = cmd
                 .process_group(0)
-                .stdin(Stdio::piped())
                 .stdout(out.try_clone()?)
                 .stderr(err.try_clone()?)
                 .spawn()
-                .context("Starting Slurm query")?;
-            let deadline = Instant::now() + Duration::from_secs(25);
+                .with_context(|| format!("Starting {} query", self.label()))?;
+            // Let tb report its own deadline before the local watchdog intervenes.
+            let timeout = if matches!(self, Self::Tunnel(_)) {
+                50
+            } else {
+                25
+            };
+            let deadline = Instant::now() + Duration::from_secs(timeout);
             let sent = child
                 .stdin
                 .take()
-                .unwrap()
-                .write_all(include_bytes!("collect.sh"));
+                .map(|mut stdin| stdin.write_all(COLLECT.as_bytes()))
+                .transpose();
             let status = loop {
                 if let Some(status) = child.try_wait()? {
                     break status;
@@ -73,15 +126,17 @@ impl Source {
                 }
                 thread::sleep(Duration::from_millis(50));
             };
-            if self.automatic && status.code() == Some(78) && self.host.is_none() {
-                self.host = Some(
+            if *self == Self::Auto && status.code() == Some(78) {
+                *self = Self::Ssh(
                     std::env::var("SLURMTOP_HOST")
                         .ok()
                         .filter(|h| !h.trim().is_empty())
                         .unwrap_or_else(|| "orion".into()),
                 );
-                self.automatic = false;
                 continue;
+            }
+            if *self == Self::Auto && status.success() {
+                *self = Self::Local;
             }
             if !status.success() {
                 err.rewind()?;
@@ -95,5 +150,28 @@ impl Source {
             out.read_to_end(&mut bytes)?;
             return crate::data::parse(&String::from_utf8_lossy(&bytes));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_tunnel_runs_collector_as_one_noninteractive_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tb-host");
+        assert_eq!(Source::from_config(&path).unwrap(), Source::Auto);
+        std::fs::write(&path, "my-tunnel\n").unwrap();
+        let source = Source::from_config(&path).unwrap();
+        assert_eq!(source.label(), "tb my-tunnel");
+        let cmd = source.command(&dir);
+        assert_eq!(cmd.get_program(), "tb");
+        assert!(
+            cmd.get_args()
+                .eq(["--timeout", "45", "-N", "exec", "my-tunnel", COLLECT])
+        );
+        std::fs::write(&path, "  ").unwrap();
+        assert!(Source::from_config(&path).is_err());
     }
 }

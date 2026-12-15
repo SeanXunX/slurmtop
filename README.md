@@ -1,6 +1,6 @@
 # slurmtop
 
-A read-only terminal dashboard for Slurm. See which partitions have idle resources, why your jobs are pending, and where your running jobs landed. Run it on a login node or keep the interface on your laptop and query the cluster over SSH. The interface is built with [Ratatui](https://github.com/ratatui/ratatui).
+A read-only terminal dashboard for Slurm. See which partitions have idle resources, why your jobs are pending, and where your running jobs landed. Run it on a login node or keep the interface on your laptop and query the cluster through Tunnel Bridge or SSH. The interface is built with [Ratatui](https://github.com/ratatui/ratatui).
 
 ## Quick start
 
@@ -15,6 +15,21 @@ On a login node, run:
 ```sh
 slurmtop --local
 ```
+
+### Tunnel Bridge
+
+With Tunnel Bridge (`tb`) installed locally, keep the trusted VS Code Remote Tunnels window open. Find its host name and connect with:
+
+```sh
+tb list --json
+slurmtop --tb my-tunnel
+```
+
+To use that tunnel whenever you run `slurmtop` on this machine, put the host name on a single line in `${XDG_CONFIG_HOME:-$HOME/.config}/slurmtop/tb-host`. If several windows share a host name, set `TB_WINDOW` to the window ID from `tb list --json`. The ID can change after a window reload.
+
+Each refresh runs one non-interactive `tb` command. If the connection drops, slurmtop retries the same tunnel. After reconnecting VS Code, press **r** to refresh immediately. Explicit `--local`, `--tb`, and `--ssh` flags override the saved default.
+
+### SSH
 
 From your laptop, pass the same destination you normally give to SSH. For example, if you use `ssh my-cluster`, run:
 
@@ -31,7 +46,7 @@ export SLURMTOP_HOST=my-cluster
 slurmtop
 ```
 
-Without flags, slurmtop tries local Slurm first. If the commands are unavailable, it uses `SLURMTOP_HOST` (default `orion`). The earlier `slurm-dashboard` command is also available when installing with `--bin slurm-dashboard`.
+With no flags or saved tunnel, slurmtop tries local Slurm first. If the commands are unavailable, it uses `SLURMTOP_HOST` (default `orion`). The earlier `slurm-dashboard` command is also available when installing with `--bin slurm-dashboard`.
 
 ## Reading the dashboard
 

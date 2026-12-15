@@ -4,6 +4,7 @@ mod ui;
 use anyhow::{Result, ensure};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use source::Source;
 use std::{
     io::IsTerminal,
     sync::{
@@ -20,11 +21,14 @@ use ui::{Action, App};
 #[command(version, about = "Monitor Slurm partitions and your active jobs")]
 struct Args {
     /// Always query the local Slurm installation
-    #[arg(long, conflicts_with = "ssh")]
+    #[arg(long, group = "source")]
     local: bool,
     /// Query Slurm using this OpenSSH destination
-    #[arg(long, value_name = "HOST")]
+    #[arg(long, group = "source", value_name = "HOST")]
     ssh: Option<String>,
+    /// Query Slurm through an attached VS Code Tunnel Bridge window
+    #[arg(long, group = "source", value_name = "HOST")]
+    tb: Option<String>,
 }
 pub fn run() -> Result<()> {
     let args = Args::parse();
@@ -32,25 +36,26 @@ pub fn run() -> Result<()> {
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         "Run in an interactive terminal"
     );
-    let auto = !args.local && args.ssh.is_none();
-    let mut source = source::Source::new(args.ssh, auto)?;
+    let mut source = if args.local {
+        Source::Local
+    } else if let Some(host) = args.tb {
+        Source::Tunnel(host)
+    } else if let Some(host) = args.ssh {
+        Source::Ssh(host)
+    } else {
+        Source::configured()?
+    };
+    let sockets = tempfile::tempdir()?;
     let mut app = App::default();
-    app.source = source
-        .host
-        .clone()
-        .unwrap_or_else(|| if auto { "auto".into() } else { "local".into() });
+    app.source = source.label();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
     let (req, requests) = mpsc::channel();
     let (send, results) = mpsc::channel();
     let worker = thread::spawn(move || {
         while requests.recv().is_ok() && !worker_stop.load(Ordering::Relaxed) {
-            let result = source.read(&worker_stop);
-            let label = source
-                .host
-                .as_ref()
-                .map(|h| format!("ssh {h}"))
-                .unwrap_or_else(|| "local".into());
+            let result = source.read(&worker_stop, &sockets);
+            let label = source.label();
             if send.send((label, result)).is_err() {
                 break;
             }
