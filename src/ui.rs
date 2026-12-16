@@ -195,7 +195,7 @@ impl App {
         }
         if self.detail.is_some() {
             match key {
-                Esc | Enter => {
+                Char('c') | Esc | Enter => {
                     self.detail = None;
                     self.gpu = None;
                 }
@@ -426,19 +426,29 @@ impl App {
             );
             f.render_widget(para.scroll((self.scroll, 0)), body);
         } else if body.height < 14 {
-            self.pane(f, self.focus, body);
+            let mut panel = body;
+            if panel.height > 4 {
+                panel.height -= 1;
+            }
+            self.pane(f, self.focus, panel);
         } else {
-            // Give partitions only the rows they need, capped at a third of the screen.
-            let top = (self.count(0) + 3).max(4).min(usize::from(body.height / 3)) as u16;
+            // Keep one data row per panel even on a short screen.
+            let mut panels = body;
+            if panels.height >= 15 {
+                panels.height -= 1;
+            }
+            let available = panels.height - 2;
+            let top = (self.count(0) + 3).max(4).min(usize::from(available / 3)) as u16;
             let pending = (self.count(1) + 3)
                 .max(4)
-                .min(usize::from((body.height - top) / 2)) as u16;
+                .min(usize::from((available - top) / 2)) as u16;
             let regions = Layout::vertical([
                 Constraint::Length(top),
                 Constraint::Length(pending),
                 Constraint::Min(4),
             ])
-            .split(body);
+            .spacing(1)
+            .split(panels);
             for (p, r) in regions.iter().enumerate() {
                 self.pane(f, p, *r);
             }
@@ -519,9 +529,9 @@ impl App {
         } else if self.editing {
             " Enter apply   Esc clear"
         } else if self.gpu.is_some() {
-            " ↑↓/kj scroll   r refresh GPUs   Esc back   q quit"
+            " c/Esc back   ↑↓/kj scroll   r refresh GPUs   q quit"
         } else if self.detail.is_some() {
-            " ↑↓/kj scroll   Esc back   q quit"
+            " c/Esc back   ↑↓/kj scroll   q quit"
         } else {
             " p partition   / WorkDir   ←→/hl pane   ↑↓/kj row   Enter details   r refresh   q quit"
         };
@@ -643,9 +653,35 @@ mod tests {
         let output = screen(&mut app, 100, 48);
         assert_eq!(
             output.lines().position(|line| line.contains("Pending ·")),
-            Some(6)
+            Some(7)
         );
+        let lines: Vec<_> = output.lines().collect();
+        for label in ["Pending ·", "Running & other ·", "Connected"] {
+            let index = lines.iter().position(|line| line.contains(label)).unwrap();
+            assert!(lines[index - 1].trim().is_empty());
+            assert!(!lines[index - 2].trim().is_empty());
+        }
         assert!(output.contains("COMPLETING"));
+        let compact = screen(&mut app, 80, 17);
+        for row in ["short", "Priority", "RUNNING"] {
+            assert!(compact.contains(row));
+        }
+    }
+
+    #[test]
+    fn c_returns_from_every_detail_and_types_in_search() {
+        let mut app = app();
+        for pane in 0..3 {
+            app.key(Enter);
+            assert!(screen(&mut app, 40, 18).contains("c/Esc back"));
+            app.key(Char('c'));
+            assert!(app.detail.is_none() && app.gpu.is_none());
+            assert_eq!(app.focus, pane);
+            app.key(Right);
+        }
+        app.key(Char('/'));
+        app.key(Char('c'));
+        assert_eq!(app.filter, "c");
     }
 
     #[test]

@@ -60,7 +60,7 @@ CPU and GPU percentages measure scheduler allocations. Job counts follow the rec
 
 ## Inspect a running job
 
-Select a **RUNNING** job and press **Enter**. For each assigned NVIDIA device, the detail view shows the node, physical GPU number, model, utilization, memory usage, temperature, and visible job processes with PIDs and GPU memory. Press **r** to sample again or **Esc** to return. While the view is open, each successful dashboard refresh requests another sample.
+Select a **RUNNING** job and press **Enter**. For each assigned NVIDIA device, the detail view shows the node, physical GPU number, model, utilization, memory usage, temperature, and visible job processes with PIDs and GPU memory. Press **r** to sample again or **c** to return. While the view is open, each successful dashboard refresh requests another sample.
 
 On GPU jobs, each sample creates a short overlapping `srun` step within the existing allocation, one task per node. The probe needs Python 3 and `nvidia-smi` on the compute nodes. CPU-only jobs skip the step. If the cluster blocks overlapping steps or device mapping fails, the details show an error.
 
@@ -72,7 +72,8 @@ Utilization and memory totals describe the device at sampling time. The process 
 | --- | --- |
 | ← / → or h / l | Switch panels. Tab and Shift-Tab also cycle through them. |
 | ↑ / ↓ or k / j | Select a row or scroll through details. |
-| Enter / Esc | Open details or return. |
+| Enter | Open details or return to the list. |
+| c or Esc in details | Return to the selected row. |
 | p | Pick a partition. Move with ↑ / ↓ or k / j, then press Enter. Choose **All partitions** to reset. |
 | Space in Partitions | Filter jobs by the highlighted partition. Press again to clear it. |
 | / | Search job working directories by substring. Enter applies the filter and Esc clears it. |
