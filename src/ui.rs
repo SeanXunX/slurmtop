@@ -1,4 +1,5 @@
 use crate::data::{Job, Snapshot};
+use crate::gpu::GpuDetail;
 use crossterm::event::KeyCode;
 use ratatui::{prelude::*, widgets::*};
 use std::time::Instant;
@@ -21,6 +22,7 @@ pub struct App {
     partition: Option<String>,
     picker: Option<usize>,
     detail: Option<String>,
+    pub gpu: Option<GpuDetail>,
     scroll: u16,
 }
 pub enum Action {
@@ -34,6 +36,21 @@ fn ratio((used, total): (u64, u64)) -> String {
     }
     format!("{used}/{total} {:.0}%", 100.0 * used as f64 / total as f64)
 }
+fn job_details(j: &Job) -> String {
+    let estimate = if j.state == "PENDING" {
+        format!(
+            "\nEstimated start (cluster time)   {}",
+            j.estimated_start.as_deref().unwrap_or("No estimate")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Job         {}\nName        {}\nPartition   {}\nState       {}\nElapsed     {}\nTime limit  {}{estimate}\nNodes / reason   {}\nWorkDir     {}",
+        j.id, j.name, j.partition, j.state, j.elapsed, j.limit, j.location, j.directory
+    )
+}
+
 impl App {
     fn jobs(&self, pane: usize) -> impl Iterator<Item = &Job> {
         self.data.jobs.iter().filter(move |j| {
@@ -91,6 +108,23 @@ impl App {
                 })
                 .unwrap_or(self.selected[p].min(count.saturating_sub(1)));
         }
+        if let Some(gpu) = &mut self.gpu {
+            if let Some(job) = self
+                .data
+                .jobs
+                .iter()
+                .find(|job| job.id == gpu.job && job.state == "RUNNING")
+            {
+                gpu.refresh = true;
+                self.detail = Some(job_details(job));
+            } else {
+                self.detail = Some(format!(
+                    "Job {} is no longer running in this queue.",
+                    gpu.job
+                ));
+                self.gpu = None;
+            }
+        }
         self.last = Some(Instant::now());
         self.error = None;
     }
@@ -118,19 +152,7 @@ impl App {
                 ratio(p.gpu)
             ))
         } else {
-            let j = self.jobs(self.focus).nth(i)?;
-            let estimate = if self.focus == 1 {
-                format!(
-                    "\nEstimated start (cluster time)   {}",
-                    j.estimated_start.as_deref().unwrap_or("No estimate")
-                )
-            } else {
-                String::new()
-            };
-            Some(format!(
-                "Job         {}\nName        {}\nPartition   {}\nState       {}\nElapsed     {}\nTime limit  {}{estimate}\nNodes / reason   {}\nWorkDir     {}",
-                j.id, j.name, j.partition, j.state, j.elapsed, j.limit, j.location, j.directory
-            ))
+            self.jobs(self.focus).nth(i).map(job_details)
         }
     }
     pub fn key(&mut self, key: KeyCode) -> Action {
@@ -171,15 +193,18 @@ impl App {
             }
             return Action::None;
         }
-        if let Some(detail) = &self.detail {
+        if self.detail.is_some() {
             match key {
-                Esc | Enter => self.detail = None,
-                Down | Char('j') => {
-                    self.scroll = self
-                        .scroll
-                        .saturating_add(1)
-                        .min(detail.len().min(u16::MAX as usize) as u16)
+                Esc | Enter => {
+                    self.detail = None;
+                    self.gpu = None;
                 }
+                Char('r') => {
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.refresh = true;
+                    }
+                }
+                Down | Char('j') => self.scroll = self.scroll.saturating_add(1),
                 Up | Char('k') => self.scroll = self.scroll.saturating_sub(1),
                 _ => {}
             }
@@ -207,6 +232,14 @@ impl App {
             Char('r') => return Action::Refresh,
             Enter => {
                 self.detail = self.details();
+                if self.focus == 2 {
+                    let gpu = self
+                        .jobs(2)
+                        .nth(self.selected[2])
+                        .filter(|job| job.state == "RUNNING")
+                        .map(|job| GpuDetail::new(job.id.clone()));
+                    self.gpu = gpu;
+                }
                 self.scroll = 0;
             }
             _ => {}
@@ -346,10 +379,46 @@ impl App {
             head,
         );
         if let Some(d) = &self.detail {
-            let block = Block::bordered().title(" Details · at selection ");
-            let para = Paragraph::new(d.as_str())
-                .wrap(Wrap { trim: false })
-                .block(block);
+            let block = Block::bordered()
+                .border_style(ACCENTS[self.focus])
+                .title(" Details ");
+            let mut text = Text::from(d.as_str());
+            if let Some(gpu) = &self.gpu {
+                text.push_line("");
+                let age = gpu
+                    .updated
+                    .map(|t| format!("{}s ago", t.elapsed().as_secs()))
+                    .unwrap_or_default();
+                let status = if gpu.error.is_some() {
+                    "Unavailable"
+                } else if gpu.updated.is_none() {
+                    "Loading…"
+                } else {
+                    &age
+                };
+                text.push_line(
+                    Line::from(format!("NVIDIA GPUs  ·  {status}"))
+                        .fg(ACCENTS[2])
+                        .bold(),
+                );
+                if let Some(error) = &gpu.error {
+                    text.push_line(
+                        Line::from(error.lines().collect::<Vec<_>>().join(" ")).yellow(),
+                    );
+                    if !gpu.sample.is_empty() {
+                        text.push_line(Line::from(format!("Last sample · {age}")).yellow());
+                    }
+                }
+                for line in gpu.sample.lines() {
+                    let row = Line::from(line);
+                    text.push_line(if line.starts_with("  ") {
+                        row
+                    } else {
+                        row.bold()
+                    });
+                }
+            }
+            let para = Paragraph::new(text).wrap(Wrap { trim: false }).block(block);
             self.scroll = self.scroll.min(
                 para.line_count(body.width)
                     .saturating_sub(body.height as usize)
@@ -359,10 +428,15 @@ impl App {
         } else if body.height < 14 {
             self.pane(f, self.focus, body);
         } else {
+            // Give partitions only the rows they need, capped at a third of the screen.
+            let top = (self.count(0) + 3).max(4).min(usize::from(body.height / 3)) as u16;
+            let pending = (self.count(1) + 3)
+                .max(4)
+                .min(usize::from((body.height - top) / 2)) as u16;
             let regions = Layout::vertical([
-                Constraint::Fill(2),
-                Constraint::Fill(1),
-                Constraint::Fill(1),
+                Constraint::Length(top),
+                Constraint::Length(pending),
+                Constraint::Min(4),
             ])
             .split(body);
             for (p, r) in regions.iter().enumerate() {
@@ -444,8 +518,10 @@ impl App {
             " ↑↓/kj select   Enter apply   Esc cancel"
         } else if self.editing {
             " Enter apply   Esc clear"
+        } else if self.gpu.is_some() {
+            " ↑↓/kj scroll   r refresh GPUs   Esc back   q quit"
         } else if self.detail.is_some() {
-            " ↑↓/jk scroll   Esc back   q quit"
+            " ↑↓/kj scroll   Esc back   q quit"
         } else {
             " p partition   / WorkDir   ←→/hl pane   ↑↓/kj row   Enter details   r refresh   q quit"
         };
@@ -561,6 +637,46 @@ mod tests {
         app.key(Enter);
         assert!(screen(&mut app, 80, 24).contains("Estimated start (cluster time)   No estimate"));
     }
+    #[test]
+    fn top_panel_fits_partitions_and_leaves_room_for_jobs() {
+        let mut app = app();
+        let output = screen(&mut app, 100, 48);
+        assert_eq!(
+            output.lines().position(|line| line.contains("Pending ·")),
+            Some(6)
+        );
+        assert!(output.contains("COMPLETING"));
+    }
+
+    #[test]
+    fn gpu_details_follow_the_open_job_and_stop_on_exit() {
+        let mut app = app();
+        app.key(Left);
+        app.key(Enter);
+        let gpu = app.gpu.as_mut().unwrap();
+        assert_eq!(gpu.job, "2");
+        gpu.refresh = false;
+        gpu.finish(Ok(
+            "@dashboard:gpus\nnode1\t7\tA100\t83 %\t32 MiB\t80 MiB\t60 C\tpython (PID 42)\n".into(),
+        ));
+        let text = screen(&mut app, 100, 26);
+        assert!(text.contains("GPU 7") && text.contains("83 % util") && text.contains("PID 42"));
+        app.key(Char('r'));
+        assert!(app.gpu.as_ref().unwrap().refresh);
+        let mut data = sample();
+        data.jobs.reverse();
+        app.update(data);
+        assert!(screen(&mut app, 100, 26).contains("train"));
+        app.update(Snapshot::default());
+        assert!(app.gpu.is_none());
+        assert!(screen(&mut app, 100, 26).contains("no longer running"));
+        app.key(Esc);
+        app.update(sample());
+        app.key(Down);
+        app.key(Enter);
+        assert!(app.gpu.is_none());
+    }
+
     #[test]
     fn stale_data_and_recovery() {
         let mut app = app();

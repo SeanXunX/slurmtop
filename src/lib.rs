@@ -1,4 +1,5 @@
 mod data;
+mod gpu;
 mod source;
 mod ui;
 use anyhow::{Result, ensure};
@@ -50,13 +51,16 @@ pub fn run() -> Result<()> {
     app.source = source.label();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
-    let (req, requests) = mpsc::channel();
+    let (req, requests) = mpsc::channel::<Option<String>>();
     let (send, results) = mpsc::channel();
     let worker = thread::spawn(move || {
-        while requests.recv().is_ok() && !worker_stop.load(Ordering::Relaxed) {
-            let result = source.read(&worker_stop, &sockets);
+        while let Ok(job) = requests.recv() {
+            if worker_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let result = source.read(&worker_stop, &sockets, job.as_deref());
             let label = source.label();
-            if send.send((label, result)).is_err() {
+            if send.send((label, job, result)).is_err() {
                 break;
             }
         }
@@ -64,18 +68,32 @@ pub fn run() -> Result<()> {
     let result = ratatui::run(|terminal| -> Result<()> {
         let mut next = Instant::now();
         loop {
-            if let Ok((label, result)) = results.try_recv() {
+            if let Ok((label, job, result)) = results.try_recv() {
                 app.busy = false;
                 app.source = label;
-                match result {
-                    Ok(snapshot) => app.update(snapshot),
-                    Err(e) => app.error = Some(format!("{e:#}")),
+                if let Some(id) = job {
+                    if let Some(gpu) = app.gpu.as_mut().filter(|g| g.job == id) {
+                        gpu.finish(result);
+                    }
+                } else {
+                    match result.and_then(|raw| data::parse(&raw)) {
+                        Ok(snapshot) => app.update(snapshot),
+                        Err(e) => app.error = Some(format!("{e:#}")),
+                    }
+                    next = Instant::now() + Duration::from_secs(30);
                 }
-                next = Instant::now() + Duration::from_secs(30);
             }
-            if !app.busy && Instant::now() >= next {
-                req.send(())?;
-                app.busy = true;
+            if !app.busy {
+                if Instant::now() >= next {
+                    req.send(None)?;
+                    app.busy = true;
+                } else if let Some(gpu) = &mut app.gpu
+                    && gpu.refresh
+                {
+                    gpu.refresh = false;
+                    req.send(Some(gpu.job.clone()))?;
+                    app.busy = true;
+                }
             }
             terminal.draw(|f| app.draw(f))?;
             if event::poll(Duration::from_millis(180))?

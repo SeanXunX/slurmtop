@@ -10,7 +10,7 @@ use std::{
 };
 use tempfile::{TempDir, tempfile};
 
-const COLLECT: &str = include_str!("collect.sh");
+const COLLECT: &str = concat!(include_str!("slurm-env.sh"), include_str!("collect.sh"));
 
 #[derive(Debug, PartialEq)]
 pub enum Source {
@@ -56,7 +56,7 @@ impl Source {
         }
     }
 
-    fn command(&self, sockets: &TempDir) -> Command {
+    fn command(&self, sockets: &TempDir, script: &str) -> Command {
         match self {
             Self::Auto | Self::Local => {
                 let mut cmd = Command::new("bash");
@@ -82,16 +82,23 @@ impl Source {
             }
             Self::Tunnel(host) => {
                 let mut cmd = Command::new("tb");
-                cmd.args(["--timeout", "45", "-N", "exec", host, COLLECT])
+                cmd.args(["--timeout", "45", "-N", "exec", host, script])
                     .stdin(Stdio::null());
                 cmd
             }
         }
     }
 
-    pub fn read(&mut self, stop: &AtomicBool, sockets: &TempDir) -> Result<crate::data::Snapshot> {
+    pub fn read(
+        &mut self,
+        stop: &AtomicBool,
+        sockets: &TempDir,
+        job: Option<&str>,
+    ) -> Result<String> {
+        let probe = job.map(crate::gpu::script).transpose()?;
+        let script = probe.as_deref().unwrap_or(COLLECT);
         loop {
-            let mut cmd = self.command(sockets);
+            let mut cmd = self.command(sockets, script);
             let mut out = tempfile()?;
             let mut err = tempfile()?;
             let mut child = cmd
@@ -110,7 +117,7 @@ impl Source {
             let sent = child
                 .stdin
                 .take()
-                .map(|mut stdin| stdin.write_all(COLLECT.as_bytes()))
+                .map(|mut stdin| stdin.write_all(script.as_bytes()))
                 .transpose();
             let status = loop {
                 if let Some(status) = child.try_wait()? {
@@ -148,7 +155,7 @@ impl Source {
             out.rewind()?;
             let mut bytes = Vec::new();
             out.read_to_end(&mut bytes)?;
-            return crate::data::parse(&String::from_utf8_lossy(&bytes));
+            return Ok(String::from_utf8_lossy(&bytes).into_owned());
         }
     }
 }
@@ -165,7 +172,7 @@ mod tests {
         std::fs::write(&path, "my-tunnel\n").unwrap();
         let source = Source::from_config(&path).unwrap();
         assert_eq!(source.label(), "tb my-tunnel");
-        let cmd = source.command(&dir);
+        let cmd = source.command(&dir, COLLECT);
         assert_eq!(cmd.get_program(), "tb");
         assert!(
             cmd.get_args()

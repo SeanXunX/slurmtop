@@ -58,6 +58,14 @@ With no flags or saved tunnel, slurmtop tries local Slurm first. If the commands
 
 CPU and GPU percentages measure scheduler allocations. Job counts follow the records returned by `squeue --me`, including its grouped array display. The dashboard refreshes every 30 seconds. If a query fails, the last successful snapshot stays visible with a **STALE** indicator.
 
+## Inspect a running job
+
+Select a **RUNNING** job and press **Enter**. For each assigned NVIDIA device, the detail view shows the node, physical GPU number, model, utilization, memory usage, temperature, and visible job processes with PIDs and GPU memory. Press **r** to sample again or **Esc** to return. While the view is open, each successful dashboard refresh requests another sample.
+
+On GPU jobs, each sample creates a short overlapping `srun` step within the existing allocation, one task per node. The probe needs Python 3 and `nvidia-smi` on the compute nodes. CPU-only jobs skip the step. If the cluster blocks overlapping steps or device mapping fails, the details show an error.
+
+Utilization and memory totals describe the device at sampling time. The process list includes only PIDs whose Linux cgroup matches the job. If process information is restricted, a busy GPU can have an empty list.
+
 ## Controls
 
 | Key | Action |
